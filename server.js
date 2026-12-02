@@ -1,6 +1,18 @@
 const express = require('express');
+const mongoose = require('mongoose');
+const User = require('./models/User');
+const Project = require('./models/Project');
+const Skill = require('./models/Skill');
+
+// .env ფაილიდან გარემოს ცვლადების (environment variables) ჩატვირთვა
+try {
+    process.loadEnvFile();
+} catch (error) {
+    // თუ .env ფაილი არ არსებობს, გაგრძელდეს სისტემური ცვლადებით
+}
+
 const app = express();
-const port = 3000;
+const port = process.env.PORT || 3000;
 
 // JSON მონაცემების მიღების (parsing) middleware
 app.use(express.json());
@@ -17,19 +29,6 @@ app.use((req, res, next) => {
 // ==========================================
 
 // მასწავლებლის მოცემული users მასივი (CRUD ოპერაციებისთვის)
-let users = [
-    { id: 1, name: "Giorgi", age: 28, position: "Developer" },
-    { id: 2, name: "Luka", age: 25, position: "Developer" },
-    { id: 3, name: "Lizi", age: 22, position: "Designer" }
-];
-
-// პროექტების მასივი (CRUD ოპერაციებისთვის)
-let projects = [
-    { id: 1, name: "My First Website" },
-    { id: 2, name: "Portfolio Website" },
-    { id: 3, name: "Todo List" }
-];
-
 // მომხმარებლის (Keso) საწყისი მონაცემები
 let user = {
     name: "keso",
@@ -37,270 +36,431 @@ let user = {
     position: "developer"
 };
 
-// უნარების მასივი
-const skills = [
-    "HTML",
-    "CSS",
-    "JavaScript",
-    "React"
-];
-
 // ==========================================
 // 1. USERS CRUD ოპერაციები (მასწავლებლის დავალება)
 // ==========================================
+function handleUserError(res, error, fallbackMessage) {
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
+        const errors = error.errors
+            ? Object.values(error.errors).map(e => e.message)
+            : [error.message];
 
-// GET: ყველა მომხმარებლის მიღება
-app.get('/users', (req, res) => {
-    res.json(users);
+        return res.status(400).json({
+            message: "ვალიდაციის შეცდომა",
+            errors
+        });
+    }
+
+    return res.status(500).json({
+        message: fallbackMessage,
+        error: error.message
+    });
+}
+
+// GET: ყველა მომხმარებლის მიღება (ერთ ჯერზე მაქსიმუმ 20)
+app.get('/users', async (req, res) => {
+    try {
+        const rawPage = parseInt(req.query.page, 10);
+        const page = Number.isNaN(rawPage) || rawPage < 1 ? 1 : rawPage;
+
+        const rawLimit = parseInt(req.query.limit, 10);
+        const limit = Number.isNaN(rawLimit) || rawLimit < 1 ? 20 : Math.min(rawLimit, 20);
+
+        const skip = (page - 1) * limit;
+
+        const [users, totalUsers] = await Promise.all([
+            User.find().skip(skip).limit(limit),
+            User.countDocuments()
+        ]);
+
+        res.json({
+            page,
+            limit,
+            totalUsers,
+            totalPages: Math.ceil(totalUsers / limit),
+            users
+        });
+    } catch (error) {
+        res.status(500).json({
+            message: "სერვერის შეცდომა მომხმარებლების წამოღებისას",
+            error: error.message
+        });
+    }
 });
 
 // GET: კონკრეტული მომხმარებლის მიღება ID-ით
-app.get('/users/:id', (req, res) => {
-    const id = parseInt(req.params.id);
-    const foundUser = users.find(u => u.id === id);
+app.get('/users/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
 
-    if (!foundUser) {
-        return res.status(404).json({ message: "მომხმარებელი ვერ მოიძებნა" });
+        if (!mongoose.isValidObjectId(id)) {
+            return res.status(400).json({ message: "არასწორი ID ფორმატი" });
+        }
+
+        const foundUser = await User.findById(id);
+
+        if (!foundUser) {
+            return res.status(404).json({ message: "მომხმარებელი ვერ მოიძებნა" });
+        }
+
+        res.json(foundUser);
+    } catch (error) {
+        res.status(500).json({
+            message: "სერვერის შეცდომა მომხმარებლის ძებნისას",
+            error: error.message
+        });
     }
-
-    res.json(foundUser);
 });
 
-// POST: ახალი მომხმარებლის დამატება
-app.post('/users', (req, res) => {
-    const { name, age, position } = req.body;
+// POST: ახალი მომხმარებლის დამატება ბაზაში
+app.post('/users', async (req, res) => {
+    try {
+        const { firstName, lastName, age, position, email } = req.body || {};
 
-    if (!name || age === undefined || !position) {
-        return res.status(400).json({ message: "ყველა ველი (name, age, position) სავალდებულოა" });
+        const newUser = await User.create({
+            firstName,
+            lastName,
+            age,
+            position,
+            email
+        });
+
+        res.status(201).json({
+            message: "მომხმარებელი წარმატებით დაემატა ბაზაში",
+            user: newUser
+        });
+    } catch (error) {
+        handleUserError(res, error, "სერვერის შეცდომა მომხმარებლის შენახვისას");
     }
-
-    // ახალი ID-ის გენერირება (ყველაზე დიდ ID-ს + 1)
-    const newId = users.length > 0 ? Math.max(...users.map(u => u.id)) + 1 : 1;
-    const newUser = {
-        id: newId,
-        name,
-        age: Number(age),
-        position
-    };
-
-    users.push(newUser);
-    res.status(201).json({
-        message: "მომხმარებელი წარმატებით დაემატა",
-        user: newUser
-    });
 });
 
 // PUT: მომხმარებლის სრული განახლება ID-ით
-app.put('/users/:id', (req, res) => {
-    const id = parseInt(req.params.id);
-    const userIndex = users.findIndex(u => u.id === id);
+app.put('/users/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
 
-    if (userIndex === -1) {
-        return res.status(404).json({ message: "მომხმარებელი ვერ მოიძებნა" });
+        if (!mongoose.isValidObjectId(id)) {
+            return res.status(400).json({ message: "არასწორი ID ფორმატი" });
+        }
+
+        const foundUser = await User.findById(id);
+
+        if (!foundUser) {
+            return res.status(404).json({ message: "მომხმარებელი ვერ მოიძებნა" });
+        }
+
+        const { firstName, lastName, age, position, email } = req.body || {};
+        foundUser.firstName = firstName;
+        foundUser.lastName = lastName;
+        foundUser.age = age;
+        foundUser.position = position;
+        foundUser.email = email;
+
+        const updatedUser = await foundUser.save();
+
+        res.json({
+            message: "მომხმარებელი წარმატებით განახლდა (PUT)",
+            user: updatedUser
+        });
+    } catch (error) {
+        handleUserError(res, error, "სერვერის შეცდომა მომხმარებლის განახლებისას");
     }
-
-    const { name, age, position } = req.body;
-
-    if (!name || age === undefined || !position) {
-        return res.status(400).json({ message: "ყველა ველი (name, age, position) სავალდებულოა" });
-    }
-
-    users[userIndex] = {
-        id,
-        name,
-        age: Number(age),
-        position
-    };
-
-    res.json({
-        message: "მომხმარებელი წარმატებით განახლდა (PUT)",
-        user: users[userIndex]
-    });
-});
-
-// PATCH: მომხმარებლის ნაწილობრივი განახლება ID-ით
-app.patch('/users/:id', (req, res) => {
-    const id = parseInt(req.params.id);
-    const foundUser = users.find(u => u.id === id);
-
-    if (!foundUser) {
-        return res.status(404).json({ message: "მომხმარებელი ვერ მოიძებნა" });
-    }
-
-    const { name, age, position } = req.body;
-
-    if (name !== undefined) foundUser.name = name;
-    if (age !== undefined) foundUser.age = Number(age);
-    if (position !== undefined) foundUser.position = position;
-
-    res.json({
-        message: "მომხმარებელი წარმატებით განახლდა (PATCH)",
-        user: foundUser
-    });
 });
 
 // DELETE: მომხმარებლის წაშლა ID-ით
-app.delete('/users/:id', (req, res) => {
-    const id = parseInt(req.params.id);
-    const userIndex = users.findIndex(u => u.id === id);
+app.delete('/users/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
 
-    if (userIndex === -1) {
-        return res.status(404).json({ message: "მომხმარებელი ვერ მოიძებნა" });
+        if (!mongoose.isValidObjectId(id)) {
+            return res.status(400).json({ message: "არასწორი ID ფორმატი" });
+        }
+
+        const deletedUser = await User.findByIdAndDelete(id);
+
+        if (!deletedUser) {
+            return res.status(404).json({ message: "მომხმარებელი ვერ მოიძებნა" });
+        }
+
+        res.json({
+            message: "მომხმარებელი წარმატებით წაიშალა",
+            user: deletedUser
+        });
+    } catch (error) {
+        res.status(500).json({
+            message: "სერვერის შეცდომა მომხმარებლის წაშლისას",
+            error: error.message
+        });
     }
-
-    const deletedUser = users.splice(userIndex, 1)[0];
-
-    res.json({
-        message: "მომხმარებელი წარმატებით წაიშალა",
-        user: deletedUser
-    });
 });
 
 // ==========================================
-// 2. PROJECTS CRUD ოპერაციები
+// 2. PROJECTS და SKILLS CRUD ოპერაციები (MongoDB / Mongoose)
 // ==========================================
+function handleResourceError(res, error, fallbackMessage) {
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
+        const errors = error.errors
+            ? Object.values(error.errors).map(e => e.message)
+            : [error.message];
 
-// GET: ყველა პროექტის მიღება
-app.get('/projects', (req, res) => {
-    res.json(projects);
-});
-
-// GET: კონკრეტული პროექტის მიღება ID-ით
-app.get('/projects/:id', (req, res) => {
-    const id = parseInt(req.params.id);
-    const project = projects.find(p => p.id === id);
-
-    if (!project) {
-        return res.status(404).json({ message: "პროექტი ვერ მოიძებნა" });
+        return res.status(400).json({
+            message: "ვალიდაციის შეცდომა",
+            errors
+        });
     }
 
-    res.json(project);
-});
-
-// POST: ახალი პროექტის დამატება
-app.post('/projects', (req, res) => {
-    const { name } = req.body;
-
-    if (!name) {
-        return res.status(400).json({ message: "პროექტის სახელი (name) სავალდებულოა" });
-    }
-
-    const newId = projects.length > 0 ? Math.max(...projects.map(p => p.id)) + 1 : 1;
-    const newProject = {
-        id: newId,
-        name
-    };
-
-    projects.push(newProject);
-    res.status(201).json({
-        message: "პროექტი წარმატებით დაემატა",
-        project: newProject
+    return res.status(500).json({
+        message: fallbackMessage,
+        error: error.message
     });
-});
+}
 
-// PUT: პროექტის სრული განახლება ID-ით
-app.put('/projects/:id', (req, res) => {
-    const id = parseInt(req.params.id);
-    const projectIndex = projects.findIndex(p => p.id === id);
+function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
 
-    if (projectIndex === -1) {
-        return res.status(404).json({ message: "პროექტი ვერ მოიძებნა" });
-    }
-
-    const { name } = req.body;
-    if (!name) {
-        return res.status(400).json({ message: "პროექტის სახელი (name) სავალდებულოა" });
-    }
-
-    projects[projectIndex] = {
-        id,
-        name
-    };
-
-    res.json({
-        message: "პროექტი წარმატებით განახლდა (PUT)",
-        project: projects[projectIndex]
+/**
+ * არეგისტრირებს სტანდარტულ Mongoose CRUD როუტებს (GET, GET/:id, POST, PUT, PATCH, DELETE)
+ */
+function registerCrudRoutes({
+    basePath,
+    Model,
+    fields,
+    singularKey,
+    pluralKey,
+    labels
+}) {
+    // GET: ყველა ჩანაწერის მიღება
+    app.get(basePath, async (req, res) => {
+        try {
+            const items = await Model.find();
+            res.json({
+                total: items.length,
+                [pluralKey]: items
+            });
+        } catch (error) {
+            res.status(500).json({
+                message: `სერვერის შეცდომა ${labels.genitivePlural} წამოღებისას`,
+                error: error.message
+            });
+        }
     });
-});
 
-// PATCH: პროექტის ნაწილობრივი განახლება ID-ით
-app.patch('/projects/:id', (req, res) => {
-    const id = parseInt(req.params.id);
-    const project = projects.find(p => p.id === id);
+    // GET: კონკრეტული ჩანაწერის მიღება ID-ით
+    app.get(`${basePath}/:id`, async (req, res) => {
+        try {
+            const { id } = req.params;
 
-    if (!project) {
-        return res.status(404).json({ message: "პროექტი ვერ მოიძებნა" });
-    }
+            if (!mongoose.isValidObjectId(id)) {
+                return res.status(400).json({ message: "არასწორი ID ფორმატი" });
+            }
 
-    const { name } = req.body;
-    if (name !== undefined) {
-        project.name = name;
-    }
+            const item = await Model.findById(id);
 
-    res.json({
-        message: "პროექტი წარმატებით განახლდა (PATCH)",
-        project
+            if (!item) {
+                return res.status(404).json({ message: `${labels.singular} ვერ მოიძებნა` });
+            }
+
+            res.json(item);
+        } catch (error) {
+            res.status(500).json({
+                message: `სერვერის შეცდომა ${labels.genitiveSingular} ძებნისას`,
+                error: error.message
+            });
+        }
     });
-});
 
-// DELETE: პროექტის წაშლა ID-ით
-app.delete('/projects/:id', (req, res) => {
-    const id = parseInt(req.params.id);
-    const projectIndex = projects.findIndex(p => p.id === id);
+    // POST: ახალი ჩანაწერის დამატება ბაზაში
+    app.post(basePath, async (req, res) => {
+        try {
+            if (!isPlainObject(req.body)) {
+                return res.status(400).json({
+                    message: "ვალიდაციის შეცდომა",
+                    errors: ["მონაცემები უნდა გადმოიგზავნოს JSON ობიექტის სახით"]
+                });
+            }
 
-    if (projectIndex === -1) {
-        return res.status(404).json({ message: "პროექტი ვერ მოიძებნა" });
-    }
+            const payload = {};
+            for (const field of fields) {
+                payload[field] = req.body[field];
+            }
 
-    const deletedProject = projects.splice(projectIndex, 1)[0];
+            const createdItem = await Model.create(payload);
 
-    res.json({
-        message: "პროექტი წარმატებით წაიშალა",
-        project: deletedProject
+            res.status(201).json({
+                message: `${labels.singular} წარმატებით დაემატა ბაზაში`,
+                [singularKey]: createdItem
+            });
+        } catch (error) {
+            handleResourceError(res, error, `სერვერის შეცდომა ${labels.genitiveSingular} შენახვისას`);
+        }
     });
+
+    // PUT: სრული განახლება ID-ით
+    app.put(`${basePath}/:id`, async (req, res) => {
+        try {
+            const { id } = req.params;
+
+            if (!mongoose.isValidObjectId(id)) {
+                return res.status(400).json({ message: "არასწორი ID ფორმატი" });
+            }
+
+            const item = await Model.findById(id);
+
+            if (!item) {
+                return res.status(404).json({ message: `${labels.singular} ვერ მოიძებნა` });
+            }
+
+            if (!isPlainObject(req.body)) {
+                return res.status(400).json({
+                    message: "ვალიდაციის შეცდომა",
+                    errors: ["მონაცემები უნდა გადმოიგზავნოს JSON ობიექტის სახით"]
+                });
+            }
+
+            for (const field of fields) {
+                item[field] = req.body[field];
+            }
+
+            const updatedItem = await item.save();
+
+            res.json({
+                message: `${labels.singular} წარმატებით განახლდა (PUT)`,
+                [singularKey]: updatedItem
+            });
+        } catch (error) {
+            handleResourceError(res, error, `სერვერის შეცდომა ${labels.genitiveSingular} განახლებისას`);
+        }
+    });
+
+    // PATCH: ნაწილობრივი განახლება ID-ით
+    app.patch(`${basePath}/:id`, async (req, res) => {
+        try {
+            const { id } = req.params;
+
+            if (!mongoose.isValidObjectId(id)) {
+                return res.status(400).json({ message: "არასწორი ID ფორმატი" });
+            }
+
+            const item = await Model.findById(id);
+
+            if (!item) {
+                return res.status(404).json({ message: `${labels.singular} ვერ მოიძებნა` });
+            }
+
+            if (!isPlainObject(req.body)) {
+                return res.status(400).json({
+                    message: "ვალიდაციის შეცდომა",
+                    errors: ["მონაცემები უნდა გადმოიგზავნოს JSON ობიექტის სახით"]
+                });
+            }
+
+            let hasUpdatableField = false;
+            for (const field of fields) {
+                if (Object.prototype.hasOwnProperty.call(req.body, field) && req.body[field] !== undefined) {
+                    item[field] = req.body[field];
+                    hasUpdatableField = true;
+                }
+            }
+
+            if (!hasUpdatableField) {
+                return res.status(400).json({
+                    message: "ვალიდაციის შეცდომა",
+                    errors: [`განახლებისთვის გადმოსცეთ მინიმუმ ერთი ველი: ${fields.join(', ')}`]
+                });
+            }
+
+            const updatedItem = await item.save();
+
+            res.json({
+                message: `${labels.singular} წარმატებით განახლდა (PATCH)`,
+                [singularKey]: updatedItem
+            });
+        } catch (error) {
+            handleResourceError(res, error, `სერვერის შეცდომა ${labels.genitiveSingular} განახლებისას`);
+        }
+    });
+
+    // DELETE: წაშლა ID-ით
+    app.delete(`${basePath}/:id`, async (req, res) => {
+        try {
+            const { id } = req.params;
+
+            if (!mongoose.isValidObjectId(id)) {
+                return res.status(400).json({ message: "არასწორი ID ფორმატი" });
+            }
+
+            const deletedItem = await Model.findByIdAndDelete(id);
+
+            if (!deletedItem) {
+                return res.status(404).json({ message: `${labels.singular} ვერ მოიძებნა` });
+            }
+
+            res.json({
+                message: `${labels.singular} წარმატებით წაიშალა`,
+                [singularKey]: deletedItem
+            });
+        } catch (error) {
+            res.status(500).json({
+                message: `სერვერის შეცდომა ${labels.genitiveSingular} წაშლისას`,
+                error: error.message
+            });
+        }
+    });
+}
+
+// Projects როუტები (/projects -> tasks კოლექცია)
+registerCrudRoutes({
+    basePath: '/projects',
+    Model: Project,
+    fields: ['name', 'description'],
+    singularKey: 'project',
+    pluralKey: 'projects',
+    labels: {
+        singular: 'პროექტი',
+        genitiveSingular: 'პროექტის',
+        genitivePlural: 'პროექტების'
+    }
 });
 
+// Skills როუტები (/skills -> skills კოლექცია)
+registerCrudRoutes({
+    basePath: '/skills',
+    Model: Skill,
+    fields: ['name', 'level'],
+    singularKey: 'skill',
+    pluralKey: 'skills',
+    labels: {
+        singular: 'უნარი',
+        genitiveSingular: 'უნარის',
+        genitivePlural: 'უნარების'
+    }
+});
 // ==========================================
-// 3. USER (პირადი პროფილი) და SKILLS მეთოდები
+// MongoDB ბაზასთან დაკავშირება (Mongoose)
 // ==========================================
+async function connectDB() {
+    const mongoUri = process.env.MONGO_URI?.trim();
 
-// პირველი GET - მომხმარებლის (Keso) ინფორმაცია
-app.get('/user', (req, res) => {
-    res.json(user);
-});
-
-// მომხმარებლის (Keso) განახლება (PUT & PATCH)
-app.put('/user', (req, res) => {
-    const { name, age, position } = req.body;
-    if (!name || age === undefined || !position) {
-        return res.status(400).json({ message: "ყველა ველი (name, age, position) სავალდებულოა" });
+    if (!mongoUri) {
+        console.warn('⚠️ MONGO_URI არ არის მითითებული .env ფაილში. ბაზასთან კავშირი გამოტოვებულია.');
+        return;
     }
-    user = { name, age, position };
-    res.json({
-        message: "მომხმარებლის მონაცემები სრულად განახლდა (PUT)",
-        user
-    });
-});
 
-app.patch('/user', (req, res) => {
-    const { name, age, position } = req.body;
-    if (name !== undefined) user.name = name;
-    if (age !== undefined) user.age = age;
-    if (position !== undefined) user.position = position;
-    res.json({
-        message: "მომხმარებლის მონაცემები ნაწილობრივ განახლდა (PATCH)",
-        user
-    });
-});
-
-// მესამე GET - უნარები
-app.get('/skills', (req, res) => {
-    res.json(skills);
-});
+    try {
+        await mongoose.connect(mongoUri, { dbName: 'portfolio' });
+        console.log('✅ MongoDB ბაზასთან (portfolio) კავშირი წარმატებით დამყარდა');
+    } catch (error) {
+        console.error('❌ MongoDB ბაზასთან დაკავშირების შეცდომა:', error.message);
+        process.exit(1);
+    }
+}
 
 // ==========================================
 // სერვერის გაშვება
 // ==========================================
-app.listen(port, () => {
-    console.log(`Example app listening on port ${port}`);
+connectDB().then(() => {
+    app.listen(port, () => {
+        console.log(`Example app listening on port ${port}`);
+    });
 });
